@@ -19,7 +19,7 @@
   @keyframes pulse{from{filter:brightness(1)}to{filter:brightness(1.8)}}
   #ammoBox{position:absolute;right:3%;bottom:4%;text-align:right;}
   #ammoNum{font-size:30px;color:#ffd23f;text-shadow:2px 2px 0 #000;}
-  #killsBox{position:absolute;right:3%;top:3%;text-align:right;color:#ff8a70;font-size:15px;}
+  #killsBox{position:absolute;right:3%;top:3%;text-align:right;color:#ff8a70;font-size:14px;}
   #minimap{position:absolute;left:3%;top:3%;border:2px solid #3a2a24;background:rgba(0,0,0,.45);}
   #msg{position:absolute;left:50%;top:12%;transform:translateX(-50%);color:#ffd23f;font-size:17px;
     text-shadow:2px 2px 0 #000;opacity:0;transition:opacity .6s;letter-spacing:1px;text-align:center;}
@@ -81,7 +81,7 @@
   <div id="cross"></div>
   <div id="hud">
     <canvas id="minimap" width="140" height="140"></canvas>
-    <div id="killsBox">ДЕМОНЫ 0/0</div>
+    <div id="killsBox">УР.1 ВОЛНА 1/3</div>
     <div id="hpWrap"><div id="hpLabel">ЗДОРОВЬЕ</div><div id="hpBar"><div id="hpFill"></div></div></div>
     <div id="ammoBox"><div id="ammoNum">50</div><div class="hudtxt">ПАТРОНЫ</div></div>
     <div id="msg"></div>
@@ -117,7 +117,7 @@
   <div id="winOv" class="overlay hidden">
     <div class="title" style="color:#3fae4a">УРОВЕНЬ ПРОЙДЕН</div>
     <div class="sub" id="winStat"></div>
-    <button class="btn" id="againBtn">ЕЩЁ РАЗ</button>
+    <button class="btn" id="againBtn">СЛЕДУЮЩИЙ УРОВЕНЬ</button>
   </div>
 </div>
 <div id="rotate"><div class="ic">📱</div><div>ПОВЕРНИТЕ ТЕЛЕФОН<br>ГОРИЗОНТАЛЬНО</div></div>
@@ -125,12 +125,14 @@
 (function(){
 "use strict";
 // ---------- КАРТА ----------
+// Все комнаты соединены: у замурованной раньше комнаты (строки 11-13, столбцы 4-7)
+// теперь есть выход вниз через строку 14.
 var MAPSTR=[
 "####################",
 "#P........#........#",
 "#.######..#..####..#",
 "#.#....#..#..#..#..#",
-"#.#.EE.#..#..#.H#..#",
+"#.#....#..#..#.H#..#",
 "#.#....#..#.H#..#..#",
 "#.#.##.#..#..#..#..#",
 "#.#..#.#..#..#..#..#",
@@ -138,32 +140,133 @@ var MAPSTR=[
 "#......#.......#...#",
 "#..######..####.##.#",
 "#..#....#..#..#.#..#",
-"#..#.EE.#..#..#.#..#",
+"#..#....#..#..#.#..#",
 "#..#....#..#..#.#A.#",
-"#..##.###..#....#..#",
-"#..........#..#..E.#",
+"#..##..#..#....#..#",
+"#..........#..#..#.#",
 "####.#..####..#.#..#",
 "#....#..#......#...#",
-"#.HA.#..#...E......#",
+"#.HA.#..#..........#",
 "####################"];
 var MW=20,MH=20;
 var grid=new Uint8Array(MW*MH);
 var enemies=[],pickups=[];
 var px=1.5,py=1.5,ang=0;
-var hp=100,ammo=50,kills=0,total=0,playT=0;
+var hp=100,ammo=50,kills=0,levelTotal=0,playT=0;
+var level=1,wave=1,WAVES=3,waveCd=0;
 var state="menu";
 
-function parseMap(){
-  enemies.length=0;pickups.length=0;
+// ---------- ПРОХОДИМОСТЬ ----------
+// Заливка от игрока: какие клетки вообще достижимы.
+function computeReach(){
+  var seen=new Uint8Array(MW*MH);
+  var q=[Math.floor(py)*MW+Math.floor(px)];
+  seen[q[0]]=1;
+  var head=0;
+  while(head<q.length){
+    var c=q[head++],cx=c%MW,cy=(c-cx)/MW;
+    if(cx+1<MW&&!seen[c+1]&&grid[c+1]===0){seen[c+1]=1;q.push(c+1);}
+    if(cx-1>=0&&!seen[c-1]&&grid[c-1]===0){seen[c-1]=1;q.push(c-1);}
+    if(cy+1<MH&&!seen[c+MW]&&grid[c+MW]===0){seen[c+MW]=1;q.push(c+MW);}
+    if(cy-1>=0&&!seen[c-MW]&&grid[c-MW]===0){seen[c-MW]=1;q.push(c-MW);}
+  }
+  return seen;
+}
+function openCellsFar(seen,minD){
+  var cells=[];
+  for(var r=0;r<MH;r++)for(var c=0;c<MW;c++){
+    if(grid[r*MW+c]===0&&seen[r*MW+c]){
+      var dx=c+0.5-px,dy=r+0.5-py;
+      if(dx*dx+dy*dy>minD*minD)cells.push([c+0.5,r+0.5]);
+    }
+  }
+  return cells;
+}
+// Гарантия проходимости: всё, что застряло в недостижимой клетке, переносится в доступную.
+function fixEntities(){
+  var seen=computeReach();
+  var cells=openCellsFar(seen,5);
+  function move(list){
+    for(var i=0;i<list.length;i++){
+      var o=list[i],cx=Math.floor(o.x),cy=Math.floor(o.y);
+      if(!seen[cy*MW+cx]&&cells.length){
+        var p=cells[(Math.random()*cells.length)|0];
+        o.x=p[0];o.y=p[1];
+      }
+    }
+  }
+  move(enemies);move(pickups);
+}
+
+// ---------- ВОЛНЫ И УРОВНИ ----------
+function pickCell(cells,used){
+  for(var t=0;t<12;t++){
+    var p=cells[(Math.random()*cells.length)|0];
+    var ok=true;
+    for(var i=0;i<used.length;i++)
+      if(Math.hypot(used[i][0]-p[0],used[i][1]-p[1])<1.2){ok=false;break;}
+    if(ok){used.push(p);return p;}
+  }
+  return cells[(Math.random()*cells.length)|0];
+}
+function spawnWave(){
+  var count=3+(level-1)*2+(wave-1);
+  var seen=computeReach();
+  var cells=openCellsFar(seen,6);
+  if(cells.length<3)cells=openCellsFar(seen,3);
+  var used=[];
+  for(var i=0;i<count&&cells.length;i++){
+    var p=pickCell(cells,used);
+    enemies.push({x:p[0],y:p[1],
+      hp:100+(level-1)*30,atk:Math.random()*0.5,hitF:0,dying:0,ph:Math.random()*6,woke:false,
+      spd:1.7+(level-1)*0.22,dmg:8+(level-1)*3});
+  }
+  levelTotal+=count;
+  // припасы к каждой волне, чтобы не остаться с пустым магазином
+  if(pickups.length<14){
+    var pc=openCellsFar(seen,4);
+    if(pc.length){
+      var pa=pickCell(pc,[]);
+      pickups.push({x:pa[0],y:pa[1],type:"A",ph:Math.random()*6});
+      var ph2=pickCell(pc,[]);
+      pickups.push({x:ph2[0],y:ph2[1],type:"H",ph:Math.random()*6});
+    }
+  }
+  fixEntities();
+}
+
+function buildMap(){
+  pickups.length=0;
   for(var r=0;r<MH;r++)for(var c=0;c<MW;c++){
     var ch=MAPSTR[r].charAt(c);
     grid[r*MW+c]=ch==="#"?1:0;
     if(ch==="P"){px=c+0.5;py=r+0.5;}
-    else if(ch==="E")enemies.push({x:c+0.5,y:r+0.5,hp:100,atk:Math.random()*0.5,hitF:0,dying:0,ph:Math.random()*6,woke:false});
     else if(ch==="H")pickups.push({x:c+0.5,y:r+0.5,type:"H",ph:Math.random()*6});
     else if(ch==="A")pickups.push({x:c+0.5,y:r+0.5,type:"A",ph:Math.random()*6});
   }
-  total=enemies.length;kills=0;hp=100;ammo=50;playT=0;
+}
+function startLevel(){
+  enemies.length=0;
+  buildMap();
+  kills=0;levelTotal=0;wave=1;waveCd=0;playT=0;
+  vx=vy=0;ang=0.6;pitchPx=0;bobPhase=0;bobAmp=0;
+  fireCd=0;flashT=0;recoil=0;dmgF=0;msgTimer=0;
+  state="play";
+  spawnWave();
+  document.getElementById("startOv").classList.add("hidden");
+  document.getElementById("deadOv").classList.add("hidden");
+  document.getElementById("winOv").classList.add("hidden");
+  showMsg("УРОВЕНЬ "+level+" — ВОЛНА 1 ИЗ "+WAVES);
+}
+function startGame(){
+  level=1;hp=100;ammo=50;
+  startLevel();
+}
+function nextLevel(){
+  level++;
+  hp=Math.min(100,hp+40);
+  ammo=Math.min(200,ammo+40);
+  startLevel();
 }
 
 // ---------- ТЕКСТУРЫ ----------
@@ -312,6 +415,7 @@ function sfx(kind){
   else if(kind==="pick"){tone("sine",520,780,0.1,0.25);tone("sine",780,1040,0.12,0.2);}
   else if(kind==="growl"){tone("sawtooth",90,55,0.35,0.25);}
   else if(kind==="empty"){tone("square",900,700,0.05,0.12);}
+  else if(kind==="wave"){tone("square",330,330,0.1,0.2);setTimeout(function(){tone("square",440,440,0.15,0.2);},120);}
   else if(kind==="win"){tone("square",440,440,0.12,0.2);setTimeout(function(){tone("square",660,660,0.15,0.2);},130);setTimeout(function(){tone("square",880,880,0.25,0.25);},290);}
 }
 function vib(ms){if(navigator.vibrate)try{navigator.vibrate(ms);}catch(e){}}
@@ -324,7 +428,7 @@ try{
 }catch(e){}
 
 // ---------- ВВОД ----------
-var joyF=0,joyS=0,joyId=null,joyCX=0,joyCY=0,joyDX=0,joyDY=0;
+var joyId=null,joyCX=0,joyCY=0,joyDX=0,joyDY=0;
 var lookId=null,lookX=0,lookY=0,lookMoved=0,lookT0=0;
 var firing=false,pitchPx=0;
 var keys={};
@@ -432,7 +536,7 @@ window.addEventListener("keydown",function(e){
 var vx=0,vy=0,bobPhase=0,bobAmp=0,bobY=0;
 var fireCd=0,flashT=0,recoil=0,dmgF=0;
 var msgTimer=0;
-var SPEED=3.2,ESPD=1.7;
+var SPEED=3.2;
 
 function solidCell(cx,cy){
   if(cx<0||cy<0||cx>=MW||cy>=MH)return true;
@@ -454,7 +558,8 @@ function hurtPlayer(d){
   if(state!=="play")return;
   hp-=d;dmgF=1;vib(35);sfx("hurt");
   if(hp<=0){hp=0;state="dead";
-    document.getElementById("deadStat").textContent="ДЕМОНОВ УБИТО: "+kills+" ИЗ "+total;
+    document.getElementById("deadStat").textContent=
+      "УРОВЕНЬ "+level+", ВОЛНА "+wave+" — УБИТО: "+kills;
     document.getElementById("deadOv").classList.remove("hidden");}
 }
 function tryFire(){if(state==="play"&&fireCd<=0)fire();}
@@ -471,12 +576,21 @@ function fire(){
     if(Math.abs(rel)<tol&&d<26&&d<bd&&los(px,py,e.x,e.y)){bd=d;best=e;}
   }
   if(best){
-    best.hp-=32+Math.random()*12;best.hitF=1;sfx("hit");
-    if(best.hp<=0){best.dying=0.45;kills++;sfx("die");
-      if(kills>=total){state="win";sfx("win");
-        var m=Math.floor(playT/60),s=Math.floor(playT%60);
-        document.getElementById("winStat").textContent="ВРЕМЯ: "+m+":"+(s<10?"0":"")+s;
-        document.getElementById("winOv").classList.remove("hidden");}
+    best.hp-=32+(level-1)*8+Math.random()*12;best.hitF=1;sfx("hit");
+    if(best.hp<=0){
+      best.dying=0.45;kills++;sfx("die");
+      if(kills>=levelTotal){
+        if(wave<WAVES){
+          wave++;waveCd=2.2;sfx("wave");
+          showMsg("ВОЛНА ПРОЙДЕНА — ГОТОВЬСЯ, ВОЛНА "+wave+" ИЗ "+WAVES);
+        }else{
+          state="win";sfx("win");
+          var m=Math.floor(playT/60),s=Math.floor(playT%60);
+          document.getElementById("winStat").textContent=
+            "УРОВЕНЬ "+level+" ЗА "+m+":"+(s<10?"0":"")+s;
+          document.getElementById("winOv").classList.remove("hidden");
+        }
+      }
     }
   }
 }
@@ -504,6 +618,8 @@ function update(dt){
   bobAmp+=(wob-bobAmp)*Math.min(1,dt*8);
   bobPhase+=sp*dt*3.6;
   bobY=Math.sin(bobPhase*2)*4.5*bobAmp*(IH/180);
+  // пауза между волнами
+  if(waveCd>0){waveCd-=dt;if(waveCd<=0)spawnWave();}
   // враги
   for(var i=enemies.length-1;i>=0;i--){
     var e=enemies[i];
@@ -514,10 +630,10 @@ function update(dt){
     if(d<14&&los(e.x,e.y,px,py)){
       if(!e.woke){e.woke=true;if(d<11)sfx("growl");}
       if(d>0.75){
-        var s=ESPD*dt,nxx=e.x+dx/d*s,nyy=e.y+dy/d*s;
+        var s=e.spd*dt,nxx=e.x+dx/d*s,nyy=e.y+dy/d*s;
         if(!hitBox(nxx,e.y,0.28))e.x=nxx;
         if(!hitBox(e.x,nyy,0.28))e.y=nyy;
-      }else if(e.atk<=0){e.atk=1.05;hurtPlayer(8+Math.random()*7);}
+      }else if(e.atk<=0){e.atk=1.05;hurtPlayer(e.dmg+Math.random()*4);}
     }
   }
   // пикапы
@@ -651,7 +767,7 @@ function drawSprites(hz,boost,dirX,dirY,plX,plY){
         var i2=(y*W+x)*4;
         var r=art.d[si]*sh,g2=art.d[si+1]*sh,b2=art.d[si+2]*sh;
         if(fm>0){r=r+(255-r)*fm;g2=g2+(255-g2)*fm;b2=b2+(255-b2)*fm;}
-        data[i2]=r;data[i2+1]=g2;data[i2+2]=b2;
+        data[i2]=r;data[i2+1]=g2;data[i2+1]=g2;data[i2+2]=b2;
       }
     }
   }
@@ -731,7 +847,8 @@ function updateHud(){
   var w=document.getElementById("hpWrap");
   if(hp<30)w.classList.add("low");else w.classList.remove("low");
   document.getElementById("ammoNum").textContent=ammo;
-  document.getElementById("killsBox").textContent="ДЕМОНЫ "+kills+"/"+total;
+  document.getElementById("killsBox").textContent=
+    "УР."+level+" ВОЛНА "+wave+"/"+WAVES+" · ДЕМОНЫ "+kills+"/"+levelTotal;
 }
 
 // ---------- ЦИКЛ ----------
@@ -752,17 +869,6 @@ function frame(t){
 requestAnimationFrame(frame);
 
 // ---------- СТАРТ ----------
-function startGame(){
-  parseMap();
-  vx=vy=0;ang=0.6;pitchPx=0;bobPhase=0;bobAmp=0;
-  fireCd=0;flashT=0;recoil=0;dmgF=0;
-  state="play";
-  document.getElementById("startOv").classList.add("hidden");
-  document.getElementById("deadOv").classList.add("hidden");
-  document.getElementById("winOv").classList.add("hidden");
-  audio();
-  showMsg("НАЙДИ И УНИЧТОЖЬ ВСЕХ ДЕМОНОВ");
-}
 function goFull(){
   var el=document.documentElement;
   if(el.requestFullscreen)el.requestFullscreen().catch(function(){});
@@ -770,9 +876,11 @@ function goFull(){
 }
 document.getElementById("startBtn").addEventListener("click",function(){goFull();startGame();});
 document.getElementById("retryBtn").addEventListener("click",function(){goFull();startGame();});
-document.getElementById("againBtn").addEventListener("click",function(){goFull();startGame();});
+document.getElementById("againBtn").addEventListener("click",function(){goFull();nextLevel();});
 document.getElementById("fsBtn").addEventListener("click",goFull);
-parseMap();
+// превью для меню: расставим демонов, чтобы карта не была пустой
+buildMap();
+spawnWave();
 })();
 </script>
 </body>
